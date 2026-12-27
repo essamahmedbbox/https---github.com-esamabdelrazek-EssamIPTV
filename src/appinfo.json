@@ -1,0 +1,17 @@
+{
+  "id": "com.essam.iptv",
+  "version": "1.0.0",
+  "vendor": "Essam",
+  "type": "web",
+  "main": "index.html",
+  "title": "Essam IPTV",
+  "appDescription": "Xtream Codes live TV player",
+  "icon": "images/icon.png",
+  "largeIcon": "images/largeIcon.png",
+  "splashBackground": "images/splash.png",
+  "bgColor": "#07090d",
+  "iconColor": "#12171f",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": true,
+  "requiredACG": []
+}

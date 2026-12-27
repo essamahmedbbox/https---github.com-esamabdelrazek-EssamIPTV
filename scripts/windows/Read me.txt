@@ -1,0 +1,10 @@
+Essam IPTV for Windows
+
+1. Unzip this folder anywhere.
+2. Double-click "Start Essam IPTV".
+3. On the first screen, enter your host, username, and password.
+4. Leave the black window open while you watch. Closing it quits the app.
+
+Chrome or Edge is required. Nothing else needs to be installed.
+
+Your login is saved only on this computer. This folder does not include anyone else's login.
