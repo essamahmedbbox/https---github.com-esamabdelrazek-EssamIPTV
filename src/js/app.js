@@ -107,6 +107,9 @@
   var browsePane = "";
   var browseFadeTimer = 0;
   var browseFadeAt = 0;
+  var browseAllLoading = { movies: false, series: false };
+  var browseAllError = { movies: "", series: "" };
+  var browseSearchTimer = 0;
 
   function $(id) { return document.getElementById(id); }
 
@@ -1259,7 +1262,9 @@
     homeList.setActive(homeFocus === "list");
     if (isSplitBrowse() && browseList) {
       browseList.setActive(homeFocus === "items");
-      if (browsePane === "continue" || browsePane === "favorites") {
+      if (browseSearchActive()) {
+        applyBrowseFilter(false);
+      } else if (browsePane === "continue" || browsePane === "favorites") {
         showShelf(browsePane, true);
       } else if (browsePane === "because") {
         if (!browseLoading) applyBrowseFilter(false);
@@ -1368,6 +1373,7 @@
           for (j = 0; j < extra.length; j++) noteFresh(map, extra[j], stamp);
         }
       }
+      if (!streamCache[section + ":all"]) rememberBrowseAll(section, rows);
       categoryFresh[section] = map;
       categoryFreshLoading[section] = false;
       if (current === "home" && homeView === "browse" && sectionId() === section) renderHome();
@@ -1856,8 +1862,88 @@
     box.className = "browse-search" + (homeFocus === "browseSearch" ? " is-focused" : "");
   }
 
+  function browseSearchActive() {
+    return isSplitBrowse() && !!Util.trim(browseQuery);
+  }
+
+  function categoryNameById(section, id) {
+    var cats = categoryCache[section] || [];
+    var i;
+    if (id == null || id === "") return "";
+    for (i = 0; i < cats.length; i++) {
+      if (String(cats[i].category_id) === String(id)) return Util.decodeText(cats[i].category_name || "");
+    }
+    return "";
+  }
+
+  /* One request for the whole movies (or series) catalog, cached in
+     streamCache[section + ":all"] so typing stays responsive. */
+  function rememberBrowseAll(section, data) {
+    var rows = sortByNumber(Util.asArray(data));
+    var kind = section === "movies" ? "movie" : "series";
+    var out = [];
+    var i;
+    var desc;
+    for (i = 0; i < rows.length; i++) {
+      desc = describeStream(rows[i], kind, "", "");
+      if (!desc) continue;
+      if (!desc.categoryName) desc.categoryName = categoryNameById(section, desc.categoryId);
+      out.push(desc);
+    }
+    streamCache[section + ":all"] = out;
+  }
+
+  function loadBrowseAll(section, retry) {
+    var key = section + ":all";
+    var loader;
+    if (section !== "movies" && section !== "series") return;
+    if (streamCache[key] || browseAllLoading[section]) return;
+    /* The category-order request already downloads the full list; wait for it
+       instead of asking the server for the same list twice. */
+    if (categoryFreshLoading[section]) {
+      browseAllLoading[section] = true;
+      setTimeout(function () {
+        browseAllLoading[section] = false;
+        if (streamCache[key]) {
+          if (browseSearchActive() && sectionId() === section) applyBrowseFilter(true);
+          return;
+        }
+        loadBrowseAll(section, retry);
+      }, 250);
+      return;
+    }
+    if (browseAllError[section] && !retry) return;
+    browseAllLoading[section] = true;
+    browseAllError[section] = "";
+    loader = section === "movies" ? Api.vodStreams : Api.seriesList;
+    loader(null).then(function (data) {
+      rememberBrowseAll(section, data);
+      browseAllLoading[section] = false;
+      if (browseSearchActive() && sectionId() === section) applyBrowseFilter(true);
+    }, function (err) {
+      browseAllLoading[section] = false;
+      browseAllError[section] = (err && err.message) || I18n.t("listFailed");
+      if (browseSearchActive() && sectionId() === section) applyBrowseFilter(true);
+    });
+  }
+
+  function scheduleBrowseSearch() {
+    if (browseSearchTimer) clearTimeout(browseSearchTimer);
+    browseSearchTimer = setTimeout(function () {
+      browseSearchTimer = 0;
+      if (!browseSearchActive()) return;
+      applyBrowseFilter(true);
+    }, 220);
+  }
+
+  function cancelBrowseSearchTimer() {
+    if (browseSearchTimer) clearTimeout(browseSearchTimer);
+    browseSearchTimer = 0;
+  }
+
   function focusBrowseSearch() {
     var input = $("browse-search-input");
+    loadBrowseAll(sectionId(), true);
     homeFocus = "browseSearch";
     if (homeList) homeList.setActive(false);
     if (browseList) browseList.setActive(false);
@@ -1880,12 +1966,13 @@
     var i;
     var desc;
     var label;
+    var all;
     if (!q) return browseSource.slice();
-    prepareBrowsePlayback();
-    for (i = 0; i < browseSource.length; i++) {
-      desc = asDescriptor(browseSource[i]);
+    all = streamCache[sectionId() + ":all"] || [];
+    for (i = 0; i < all.length; i++) {
+      desc = all[i];
       label = desc && desc.name ? String(desc.name) : "";
-      if (label.toLowerCase().indexOf(q) !== -1) out.push(browseSource[i]);
+      if (label.toLowerCase().indexOf(q) !== -1) out.push(desc);
     }
     return out;
   }
@@ -1894,6 +1981,13 @@
     var rows;
     var index;
     if (!browseList) return;
+    if (browseSearchActive()) {
+      applyBrowseSearchResults(reset);
+      return;
+    }
+    if (browseLoading) setBrowseStatus(true);
+    else setBrowseStatus(false);
+    if (!browsePane) setBrowseHead("", "");
     rows = browseVisibleRows();
     if (browsePane === "continue") {
       setBrowseHead(I18n.t("continueWatching"), I18n.count(rows.length, sectionId() === "series" ? "seriesWord" : "moviesWord"));
@@ -1910,6 +2004,37 @@
     else if (browsePane === "because") browseList.emptyText = catsOpen() ? I18n.t("nothingToSuggest") : I18n.t("openCategorySuggest");
     else if (browseSource.length) browseList.emptyText = I18n.t("listEmpty");
     else browseList.emptyText = I18n.t("pickCategory");
+    index = reset ? 0 : browseList.index;
+    if (index >= rows.length) index = 0;
+    browseList.setActive(homeFocus === "items");
+    browseList.setItems(rows, index);
+  }
+
+  function applyBrowseSearchResults(reset) {
+    var section = sectionId();
+    var rows;
+    var index;
+    var label;
+    setBrowseHead(I18n.t("search"), "");
+    if (!streamCache[section + ":all"]) {
+      browseList.setActive(homeFocus === "items");
+      if (browseAllError[section] && !browseAllLoading[section]) {
+        setBrowseStatus(false);
+        browseList.emptyText = browseAllError[section];
+      } else {
+        loadBrowseAll(section, false);
+        setBrowseStatus(true);
+        label = $("browse-loading");
+        if (label) label.textContent = I18n.t("loadingFullList");
+        browseList.emptyText = "";
+      }
+      browseList.setItems([], 0);
+      return;
+    }
+    setBrowseStatus(false);
+    rows = browseVisibleRows();
+    setBrowseHead(I18n.t("search"), I18n.count(rows.length, section === "series" ? "seriesWord" : "titles"));
+    browseList.emptyText = I18n.t("noMatches");
     index = reset ? 0 : browseList.index;
     if (index >= rows.length) index = 0;
     browseList.setActive(homeFocus === "items");
@@ -1947,6 +2072,7 @@
   function resetBrowseQuery() {
     var input = $("browse-search-input");
     browseQuery = "";
+    cancelBrowseSearchTimer();
     if (input) input.value = "";
     syncBrowseSearch();
   }
@@ -1962,6 +2088,13 @@
     var buckets;
     var left;
     if (!browseList || !isSplitBrowse()) return;
+    if (browseSearchActive()) {
+      resetBrowseQuery();
+      if (browsePane === "because" && !browseLoading) {
+        applyBrowseFilter(true);
+        revealBrowsePane();
+      }
+    }
     if (browsePane === "because" && browseLoading) return;
     if (browsePane === "because" && browseSource.length && !Util.trim(browseQuery)) {
       homeFocus = "items";
@@ -2063,6 +2196,12 @@
     browseLoadToken += 1;
     browseLoading = false;
     if (!keepIndex && browsePane !== (pane === "favorites" ? "favorites" : "continue")) fadeBrowsePane();
+    if (keepIndex && browseSearchActive()) {
+      browseList.setActive(homeFocus === "items");
+      applyBrowseFilter(false);
+      if (homeList) homeList.refresh();
+      return;
+    }
     browsePane = pane === "favorites" ? "favorites" : "continue";
     browseCategoryId = "";
     browseCategoryName = "";
@@ -2110,9 +2249,14 @@
     var section = sectionId();
     var id = category.category_id;
     var name = Util.decodeText(category.category_name || "") || I18n.t("category");
+    var wasSearching = browseSearchActive();
+    if (wasSearching) resetBrowseQuery();
     if (browsePane !== "category" || String(browseCategoryId) !== String(id)) fadeBrowsePane();
     browsePane = "category";
     if (!browseLoading && String(browseCategoryId) === String(id) && browseSource.length) {
+      if (wasSearching) {
+        showBrowseRows(browseSource, name);
+      }
       homeFocus = "items";
       homeList.setActive(false);
       browseList.setActive(true);
@@ -2161,6 +2305,10 @@
       if (token !== browseLoadToken) return;
       if (!isSplitBrowse() || String(browseCategoryId) !== String(id)) return;
       browseLoading = false;
+      if (browseSearchActive()) {
+        toast(err.message || I18n.t("categoryFailed"));
+        return;
+      }
       setBrowseStatus(false);
       toast(err.message || I18n.t("categoryFailed"));
       browseList.emptyText = err.message || I18n.t("categoryFailed");
@@ -4442,7 +4590,17 @@
     if (homeList) homeList.setActive(false);
     if (browseList) browseList.setActive(false);
     syncBrowseSearch();
-    applyBrowseFilter(true);
+    if (!Util.trim(browseQuery)) {
+      cancelBrowseSearchTimer();
+      applyBrowseFilter(true);
+      return;
+    }
+    loadBrowseAll(sectionId(), false);
+    if (!streamCache[sectionId() + ":all"]) {
+      applyBrowseFilter(true);
+      return;
+    }
+    scheduleBrowseSearch();
   }
 
   function typingInConnect(target) {
@@ -4658,6 +4816,7 @@
         if (browseQuery) {
           browseQuery = "";
           event.target.value = "";
+          cancelBrowseSearchTimer();
           applyBrowseFilter(true);
         } else leaveBrowseSearch("list");
         return;
@@ -4678,6 +4837,20 @@
       if (code === 37) {
         event.preventDefault();
         leaveBrowseSearch("list");
+        return;
+      }
+      if (code === 39) {
+        event.preventDefault();
+        if (browseList && browseList.items.length) leaveBrowseSearch("items");
+        return;
+      }
+      if (code === 13) {
+        event.preventDefault();
+        if (browseSearchTimer) {
+          cancelBrowseSearchTimer();
+          if (browseSearchActive()) applyBrowseFilter(true);
+        }
+        if (browseList && browseList.items.length) leaveBrowseSearch("items");
         return;
       }
       return;
@@ -5284,6 +5457,7 @@
     $("browse-search-input").addEventListener("focus", function () {
       if (!isSplitBrowse()) return;
       homeFocus = "browseSearch";
+      loadBrowseAll(sectionId(), true);
       if (homeList) homeList.setActive(false);
       if (browseList) browseList.setActive(false);
       syncBrowseSearch();
